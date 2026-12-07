@@ -6,3 +6,5 @@ python-dotenv
 alembic
 pyjwt
 python-multipart
+boto3
+boto3

@@ -11,6 +11,7 @@ from app.models import User
 from app.ratelimit import limit_login, limit_register
 from app.schemas import Token, UserCreate, UserOut
 from app.security import create_access_token, hash_password, verify_password
+from app.storage import S3_BUCKET, s3
 
 app = FastAPI(title="Secure Cloud Storage")
 
@@ -64,3 +65,9 @@ def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbSession):
 @app.get("/me", response_model=UserOut)
 def me(current_user: CurrentUser):
     return current_user
+
+
+@app.get("/health/storage")
+def health_storage():
+    s3.head_bucket(Bucket=S3_BUCKET)
+    return {"status": "ok"}
