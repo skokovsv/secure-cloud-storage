@@ -139,3 +139,12 @@ def download_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
         media_type=record.content_type,
         headers=headers,
     )
+
+
+@app.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
+    record = get_accessible_file(db, file_id, current_user)
+    key = str(record.id)
+    db.delete(record)
+    db.commit()
+    s3.delete_object(Bucket=S3_BUCKET, Key=key)
