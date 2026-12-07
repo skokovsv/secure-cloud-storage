@@ -1,15 +1,23 @@
+import os
+import uuid
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, UploadFile, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.db import engine
 from app.deps import CurrentUser, DbSession
-from app.models import User
+from app.file_utils import (
+    MAX_UPLOAD_BYTES,
+    detect_content_type,
+    extension_matches,
+    safe_filename,
+)
+from app.models import File, User
 from app.ratelimit import limit_login, limit_register
-from app.schemas import Token, UserCreate, UserOut
+from app.schemas import FileOut, Token, UserCreate, UserOut
 from app.security import create_access_token, hash_password, verify_password
 from app.storage import S3_BUCKET, s3
 
@@ -71,3 +79,38 @@ def me(current_user: CurrentUser):
 def health_storage():
     s3.head_bucket(Bucket=S3_BUCKET)
     return {"status": "ok"}
+
+
+@app.post("/files", response_model=FileOut, status_code=status.HTTP_201_CREATED)
+def upload_file(file: UploadFile, current_user: CurrentUser, db: DbSession):
+    file.file.seek(0, os.SEEK_END)
+    size = file.file.tell()
+    file.file.seek(0)
+    if size > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large")
+
+    name = safe_filename(file.filename)
+    header = file.file.read(16)
+    file.file.seek(0)
+    content_type = detect_content_type(header)
+    if content_type is None or not extension_matches(name, content_type):
+        raise HTTPException(status_code=415, detail="Unsupported file type")
+
+    file_id = uuid.uuid4()
+    s3.upload_fileobj(file.file, S3_BUCKET, str(file_id), ExtraArgs={"ContentType": content_type})
+    record = File(
+        id=file_id,
+        owner_id=current_user.id,
+        original_name=name,
+        content_type=content_type,
+        size_bytes=size,
+    )
+    db.add(record)
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        s3.delete_object(Bucket=S3_BUCKET, Key=str(file_id))
+        raise
+    db.refresh(record)
+    return record
