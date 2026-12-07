@@ -1,12 +1,15 @@
 import os
 import uuid
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.access import get_accessible_file
 from app.db import engine
 from app.deps import CurrentUser, DbSession
 from app.file_utils import (
@@ -114,3 +117,25 @@ def upload_file(file: UploadFile, current_user: CurrentUser, db: DbSession):
         raise
     db.refresh(record)
     return record
+
+
+@app.get("/files", response_model=list[FileOut])
+def list_files(current_user: CurrentUser, db: DbSession):
+    stmt = select(File).where(File.owner_id == current_user.id).order_by(File.created_at.desc())
+    return db.scalars(stmt).all()
+
+
+@app.get("/files/{file_id}")
+def download_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
+    record = get_accessible_file(db, file_id, current_user)
+    obj = s3.get_object(Bucket=S3_BUCKET, Key=str(record.id))
+    safe_name = quote(record.original_name, safe="")
+    headers = {
+        "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",
+        "X-Content-Type-Options": "nosniff",
+    }
+    return StreamingResponse(
+        obj["Body"].iter_chunks(chunk_size=65536),
+        media_type=record.content_type,
+        headers=headers,
+    )
