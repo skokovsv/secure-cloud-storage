@@ -30,3 +30,12 @@ class FileOut(BaseModel):
     size_bytes: int
     status: str
     created_at: datetime
+
+
+class ShareCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_]+$")
+
+
+class ShareOut(BaseModel):
+    username: str
+    created_at: datetime

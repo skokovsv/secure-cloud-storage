@@ -18,9 +18,9 @@ from app.file_utils import (
     extension_matches,
     safe_filename,
 )
-from app.models import File, User
+from app.models import File, FileShare, User
 from app.ratelimit import limit_login, limit_register
-from app.schemas import FileOut, Token, UserCreate, UserOut
+from app.schemas import FileOut, ShareCreate, ShareOut, Token, UserCreate, UserOut
 from app.security import create_access_token, hash_password, verify_password
 from app.storage import S3_BUCKET, s3
 
@@ -143,8 +143,81 @@ def download_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
 
 @app.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
-    record = get_accessible_file(db, file_id, current_user)
+    record = get_accessible_file(db, file_id, current_user, require_owner=True)
     key = str(record.id)
     db.delete(record)
     db.commit()
     s3.delete_object(Bucket=S3_BUCKET, Key=key)
+
+
+@app.get("/shared", response_model=list[FileOut])
+def list_shared_with_me(current_user: CurrentUser, db: DbSession):
+    stmt = (
+        select(File)
+        .join(FileShare, FileShare.file_id == File.id)
+        .where(FileShare.user_id == current_user.id)
+        .order_by(File.created_at.desc())
+    )
+    return db.scalars(stmt).all()
+
+
+@app.post(
+    "/files/{file_id}/shares",
+    response_model=ShareOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def share_file(
+    file_id: uuid.UUID,
+    data: ShareCreate,
+    current_user: CurrentUser,
+    db: DbSession,
+):
+    get_accessible_file(db, file_id, current_user, require_owner=True)
+    target = db.scalar(select(User).where(User.username == data.username))
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Cannot share a file with yourself")
+    share = db.scalar(
+        select(FileShare).where(
+            FileShare.file_id == file_id,
+            FileShare.user_id == target.id,
+        )
+    )
+    if share is None:
+        share = FileShare(file_id=file_id, user_id=target.id)
+        db.add(share)
+        db.commit()
+        db.refresh(share)
+    return ShareOut(username=target.username, created_at=share.created_at)
+
+
+@app.get("/files/{file_id}/shares", response_model=list[ShareOut])
+def list_shares(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
+    get_accessible_file(db, file_id, current_user, require_owner=True)
+    stmt = (
+        select(User.username, FileShare.created_at)
+        .join(FileShare, FileShare.user_id == User.id)
+        .where(FileShare.file_id == file_id)
+        .order_by(FileShare.created_at)
+    )
+    return [ShareOut(username=name, created_at=created) for name, created in db.execute(stmt)]
+
+
+@app.delete("/files/{file_id}/shares/{username}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_share(
+    file_id: uuid.UUID,
+    username: str,
+    current_user: CurrentUser,
+    db: DbSession,
+):
+    get_accessible_file(db, file_id, current_user, require_owner=True)
+    share = db.scalar(
+        select(FileShare)
+        .join(User, User.id == FileShare.user_id)
+        .where(FileShare.file_id == file_id, User.username == username)
+    )
+    if share is None:
+        raise HTTPException(status_code=404, detail="Share not found")
+    db.delete(share)
+    db.commit()
