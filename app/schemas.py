@@ -39,3 +39,12 @@ class ShareCreate(BaseModel):
 class ShareOut(BaseModel):
     username: str
     created_at: datetime
+
+
+class LinkCreate(BaseModel):
+    expires_in_minutes: int = Field(default=15, ge=1, le=1440)
+
+
+class LinkOut(BaseModel):
+    url: str
+    expires_at: datetime

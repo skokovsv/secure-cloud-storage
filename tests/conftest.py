@@ -40,6 +40,7 @@ def clean_state():
     # Лимитер хранит счётчики в памяти: сбрасываем, чтобы тесты не мешали друг другу
     ratelimit._login_limiter._hits.clear()
     ratelimit._register_limiter._hits.clear()
+    ratelimit._download_limiter._hits.clear()
     yield
     with engine.begin() as conn:
         conn.execute(text("TRUNCATE users, files, file_shares RESTART IDENTITY CASCADE"))

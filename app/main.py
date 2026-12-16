@@ -1,5 +1,6 @@
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from urllib.parse import quote
 
@@ -18,10 +19,25 @@ from app.file_utils import (
     extension_matches,
     safe_filename,
 )
-from app.models import File, FileShare, User
-from app.ratelimit import limit_login, limit_register
-from app.schemas import FileOut, ShareCreate, ShareOut, Token, UserCreate, UserOut
-from app.security import create_access_token, hash_password, verify_password
+from app.models import DownloadLink, File, FileShare, User
+from app.ratelimit import limit_download, limit_login, limit_register
+from app.schemas import (
+    FileOut,
+    LinkCreate,
+    LinkOut,
+    ShareCreate,
+    ShareOut,
+    Token,
+    UserCreate,
+    UserOut,
+)
+from app.security import (
+    create_access_token,
+    hash_password,
+    hash_token,
+    new_link_token,
+    verify_password,
+)
 from app.storage import S3_BUCKET, s3
 
 app = FastAPI(title="Secure Cloud Storage")
@@ -125,20 +141,25 @@ def list_files(current_user: CurrentUser, db: DbSession):
     return db.scalars(stmt).all()
 
 
-@app.get("/files/{file_id}")
-def download_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
-    record = get_accessible_file(db, file_id, current_user)
+def file_response(record: File) -> StreamingResponse:
     obj = s3.get_object(Bucket=S3_BUCKET, Key=str(record.id))
     safe_name = quote(record.original_name, safe="")
     headers = {
         "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",
         "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
     }
     return StreamingResponse(
         obj["Body"].iter_chunks(chunk_size=65536),
         media_type=record.content_type,
         headers=headers,
     )
+
+
+@app.get("/files/{file_id}")
+def download_file(file_id: uuid.UUID, current_user: CurrentUser, db: DbSession):
+    record = get_accessible_file(db, file_id, current_user)
+    return file_response(record)
 
 
 @app.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -221,3 +242,33 @@ def revoke_share(
         raise HTTPException(status_code=404, detail="Share not found")
     db.delete(share)
     db.commit()
+
+
+@app.post(
+    "/files/{file_id}/links",
+    response_model=LinkOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_download_link(
+    file_id: uuid.UUID,
+    data: LinkCreate,
+    current_user: CurrentUser,
+    db: DbSession,
+):
+    get_accessible_file(db, file_id, current_user, require_owner=True)
+    token = new_link_token()
+    expires_at = datetime.now(UTC) + timedelta(minutes=data.expires_in_minutes)
+    db.add(DownloadLink(file_id=file_id, token_hash=hash_token(token), expires_at=expires_at))
+    db.commit()
+    return LinkOut(url=f"/d/{token}", expires_at=expires_at)
+
+
+@app.get("/d/{token}", dependencies=[Depends(limit_download)])
+def download_by_link(token: str, db: DbSession):
+    link = db.scalar(select(DownloadLink).where(DownloadLink.token_hash == hash_token(token)))
+    if link is None or link.expires_at <= datetime.now(UTC):
+        raise HTTPException(status_code=404, detail="Link not found or expired")
+    record = db.get(File, link.file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Link not found or expired")
+    return file_response(record)

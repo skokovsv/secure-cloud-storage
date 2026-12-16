@@ -42,3 +42,10 @@ def limit_login(request: Request) -> None:
 
 def limit_register(request: Request) -> None:
     _register_limiter.check(_client_ip(request))
+
+
+_download_limiter = RateLimiter(max_requests=30, window_seconds=60)
+
+
+def limit_download(request: Request) -> None:
+    _download_limiter.check(_client_ip(request))
