@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.access import get_accessible_file
+from app.admin import router as admin_router
 from app.audit import record_event
 from app.db import engine
 from app.deps import CurrentUser, DbSession
@@ -42,6 +43,7 @@ from app.security import (
 from app.storage import S3_BUCKET, s3
 
 app = FastAPI(title="Secure Cloud Storage")
+app.include_router(admin_router)
 
 
 @app.get("/health")

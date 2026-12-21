@@ -48,3 +48,37 @@ class LinkCreate(BaseModel):
 class LinkOut(BaseModel):
     url: str
     expires_at: datetime
+
+
+class AdminUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    is_active: bool
+    is_admin: bool
+    created_at: datetime
+
+
+class AdminFileOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    owner_id: int
+    original_name: str
+    content_type: str
+    size_bytes: int
+    status: str
+    created_at: datetime
+
+
+class AuditEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    event_type: str
+    result: str
+    user_id: int | None
+    ip: str | None
+    target: str | None
