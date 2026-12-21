@@ -4,13 +4,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.access import get_accessible_file
+from app.audit import record_event
 from app.db import engine
 from app.deps import CurrentUser, DbSession
 from app.file_utils import (
@@ -61,31 +62,40 @@ def health_db():
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(limit_register)],
 )
-def register(data: UserCreate, db: DbSession):
+def register(data: UserCreate, request: Request, db: DbSession):
     user = User(username=data.username, password_hash=hash_password(data.password))
     db.add(user)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
+        record_event(db, "user.register", "failure", request=request, target=data.username)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Username already taken"
         ) from None
+    record_event(db, "user.register", "success", request=request, user=user, target=data.username)
     db.refresh(user)
     return user
 
 
 @app.post("/login", response_model=Token, dependencies=[Depends(limit_login)])
-def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: DbSession):
+def login(
+    form: Annotated[OAuth2PasswordRequestForm, Depends()],
+    request: Request,
+    db: DbSession,
+):
     user = db.scalar(select(User).where(User.username == form.username))
     if user is None or not verify_password(form.password, user.password_hash):
+        record_event(db, "user.login", "failure", request=request, user=user, target=form.username)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not user.is_active:
+        record_event(db, "user.login", "blocked", request=request, user=user, target=form.username)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
+    record_event(db, "user.login", "success", request=request, user=user, target=form.username)
     return {"access_token": create_access_token(user.id), "token_type": "bearer"}
 
 
