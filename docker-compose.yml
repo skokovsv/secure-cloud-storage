@@ -24,6 +24,22 @@ services:
     volumes:
       - seaweed_data:/data
 
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET:?задайте JWT_SECRET в .env}
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?задайте S3_ACCESS_KEY в .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?задайте S3_SECRET_KEY в .env}
+      S3_BUCKET: ${S3_BUCKET}
+    ports:
+      - "127.0.0.1:8002:8000"
+    depends_on:
+      - postgres
+      - seaweedfs
+
 volumes:
   pgdata:
   seaweed_data:

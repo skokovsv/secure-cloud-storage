@@ -6,5 +6,5 @@ python-dotenv
 alembic
 pyjwt
 python-multipart
-boto3
+argon2-cffi
 boto3
