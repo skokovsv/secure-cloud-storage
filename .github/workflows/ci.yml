@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Run pre-commit hooks (same as locally)
+        run: |
+          pip install pre-commit
+          SKIP=gitleaks pre-commit run --all-files --show-diff-on-failure
+      - name: Scan full history for secrets
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Create .env with random secrets
+        run: |
+          PG_PASSWORD=$(openssl rand -hex 16)
+          {
+            echo "POSTGRES_USER=app"
+            echo "POSTGRES_PASSWORD=$PG_PASSWORD"
+            echo "POSTGRES_DB=scs"
+            echo "DATABASE_URL=postgresql+psycopg://app:$PG_PASSWORD@127.0.0.1:5432/scs"
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "S3_ENDPOINT=http://127.0.0.1:8333"
+            echo "S3_ACCESS_KEY=$(openssl rand -hex 8)"
+            echo "S3_SECRET_KEY=$(openssl rand -hex 24)"
+            echo "S3_BUCKET=scs-files"
+          } > .env
+      - name: Start PostgreSQL and SeaweedFS
+        run: docker compose up -d postgres seaweedfs
+      - name: Wait for services
+        run: |
+          until docker compose exec -T postgres pg_isready -h 127.0.0.1 -U app -d scs; do sleep 2; done
+          until curl -s -o /dev/null http://127.0.0.1:8333/; do sleep 2; done
+      - name: Create test database
+        run: docker compose exec -T postgres psql -U app -d scs -c "CREATE DATABASE scs_test;"
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest -q
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs --tail 50 postgres seaweedfs
+
+  image:
+    name: Docker image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t secure-cloud-storage:ci .
